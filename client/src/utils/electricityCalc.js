@@ -189,13 +189,21 @@ export function buildForecast(firstReading, latestReading, today = new Date()) {
  * @param {number} month  – 1-basiert (1 = Januar)
  * @returns {number} amount in €
  */
+// "YYYY-MM-DD" als lokales Datum lesen. `new Date('2026-07-01')` wäre UTC-
+// Mitternacht, in Deutschland also 01.07. 02:00 Uhr, und damit später als der
+// lokale Monatsanfang: Abschlagsänderungen zählten sonst einen Monat zu spät.
+function localDateTs(v) {
+  const m = typeof v === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : new Date(v).getTime();
+}
+
 export function installmentForMonth(installments, year, month) {
   if (!Array.isArray(installments) || installments.length === 0) return 0;
   const monthStart = new Date(year, month - 1, 1).getTime();
 
   // Sortiert nach valid_from aufsteigend; aktiv = letzter Eintrag mit valid_from ≤ monthStart.
   const sorted = [...installments]
-    .map((i) => ({ amount: Number(i.amount) || 0, ts: new Date(i.valid_from).getTime() }))
+    .map((i) => ({ amount: Number(i.amount) || 0, ts: localDateTs(i.valid_from) }))
     .filter((i) => Number.isFinite(i.ts))
     .sort((a, b) => a.ts - b.ts);
 
@@ -527,4 +535,84 @@ export function buildMonthlyChart(readings, year) {
   }
 
   return result;
+}
+
+// ─── Tarif-Historie: aktueller Tarif, Folgetarif ─────────────────────────────
+// Tarife werden bei einem Anbieterwechsel nicht überschrieben, sondern als
+// neuer Eintrag mit eigenem `valid_from` angelegt. Datumswerte sind ISO-Strings
+// (YYYY-MM-DD) und lassen sich daher als Strings vergleichen.
+
+/** Tarif, der am Stichtag gilt: jüngster mit valid_from ≤ Stichtag. */
+export function currentTariff(tariffs, isoDate) {
+  if (!Array.isArray(tariffs)) return null;
+  return [...tariffs]
+    .filter((t) => t.valid_from && String(t.valid_from) <= isoDate)
+    .sort((a, b) => String(b.valid_from).localeCompare(String(a.valid_from)))[0] ?? null;
+}
+
+/** Nächster Tarif nach dem Stichtag (z. B. neuer Anbieter ab 01.01.). */
+export function nextTariff(tariffs, isoDate) {
+  if (!Array.isArray(tariffs)) return null;
+  return [...tariffs]
+    .filter((t) => t.valid_from && String(t.valid_from) > isoDate)
+    .sort((a, b) => String(a.valid_from).localeCompare(String(b.valid_from)))[0] ?? null;
+}
+
+// ─── Jahresabschluss: Entwurf für die Jahreshistorie ─────────────────────────
+// Baut aus Zählerständen und Tarif eines Kalenderjahres einen vorausgefüllten
+// Eintrag für `electricity_periods`. Das ist ausdrücklich ein Entwurf: Die
+// verbindlichen Werte stehen in der Schlussrechnung und werden vor dem
+// Speichern vom Nutzer geprüft.
+//
+// Zählerstände: Start = letzte Ablesung vor dem 01.01. (Schlussablesung des
+// Vorjahres), sonst die erste im Jahr. Ende = letzte Ablesung bis einschließlich
+// 01.01. des Folgejahres, damit eine Ablesung zum Jahreswechsel mitzählt.
+export function buildYearClosingDraft(year, readings, tariffs) {
+  const yearStart = `${year}-01-01`;
+  const yearEnd   = `${year}-12-31`;
+  const nextStart = `${year + 1}-01-01`;
+  const iso = (d) => String(d).slice(0, 10);
+
+  const sorted = [...(readings ?? [])].sort((a, b) => iso(a.date).localeCompare(iso(b.date)));
+  const before = sorted.filter((r) => iso(r.date) < yearStart);
+  const within = sorted.filter((r) => iso(r.date) >= yearStart && iso(r.date) <= nextStart);
+  const startR = before[before.length - 1] ?? within[0] ?? null;
+  const endR   = within[within.length - 1] ?? null;
+  const kwh    = startR && endR && endR !== startR ? Math.max(0, endR.value - startR.value) : '';
+
+  const tariff = currentTariff(tariffs, yearEnd);
+
+  // Monate unter diesem Tarif im Jahr (Tarifbeginn mitten im Jahr → weniger).
+  const tStart = tariff?.valid_from ? iso(tariff.valid_from) : yearStart;
+  const firstMonth = tStart > yearStart ? Number(tStart.slice(5, 7)) : 1;
+  const monate = 13 - firstMonth;
+
+  let abschlag = '';
+  if (tariff) {
+    const ins = Array.isArray(tariff.installments) && tariff.installments.length > 0
+      ? tariff.installments
+      : [{ amount: tariff.monthly_advance, valid_from: tariff.valid_from }];
+    let sum = 0;
+    for (let m = firstMonth; m <= 12; m++) sum += installmentForMonth(ins, year, m);
+    abschlag = Math.round((sum / monate) * 100) / 100;
+  }
+
+  const periodStart = startR ? iso(startR.date) : (tStart > yearStart ? tStart : yearStart);
+  const periodEnd   = endR   ? iso(endR.date)   : yearEnd;
+
+  return {
+    period:         String(year),
+    grundpreis:     tariff?.base_price ?? '',
+    verbrauch_kwh:  kwh,
+    abschlag,
+    monate:         String(monate),
+    anbieter:       tariff?.provider ?? '',
+    vertragsnummer: '',
+    serviceportal:  '',
+    period_start:   periodStart,
+    period_end:     periodEnd,
+    labor_prices:   [{ price_per_kwh: tariff?.unit_price ?? '', valid_from: periodStart, consumption_kwh: kwh }],
+    extra_costs:    [],
+    credits:        [],
+  };
 }

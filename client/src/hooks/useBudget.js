@@ -196,7 +196,7 @@ export function useBudget(month, year) {
   const fetchImportCandidates = useCallback(async () => {
     const [insRes, tariffRes, debtsRes, savingsRes, debtPaysRes] = await Promise.all([
       supabase.from('insurance_entries').select('*'),
-      supabase.from('electricity_tariffs').select('*').order('valid_from', { ascending: false }).limit(1).maybeSingle(),
+      supabase.from('electricity_tariffs').select('*').lte('valid_from', `${year}-${String(month).padStart(2, '0')}-01`).order('valid_from', { ascending: false }).limit(1).maybeSingle(),
       supabase.from('debts').select('*'),
       supabase.from('savings_goals').select('*').order('sort_order'),
       supabase.from('debt_payments').select('debt_id, date, amount'),

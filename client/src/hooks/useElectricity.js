@@ -1,11 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '../lib/supabaseClient';
+import { currentTariff, nextTariff } from '../utils/electricityCalc';
 
 const BUCKET = 'meter-readings';
 
 export function useElectricity() {
   const [readings, setReadings] = useState([]);
-  const [tariff,   setTariff]   = useState(null);
+  // Alle Tarife, absteigend nach valid_from. Ein Anbieterwechsel wird als
+  // neuer Tarif mit eigenem "gültig ab" angelegt, nicht durch Überschreiben.
+  const [tariffs,  setTariffs]  = useState([]);
   const [loading,  setLoading]  = useState(true);
   const [error,    setError]    = useState(null);
 
@@ -14,7 +17,7 @@ export function useElectricity() {
     setLoading(true);
     setError(null);
 
-    const [readingsRes, tariffRes] = await Promise.all([
+    const [readingsRes, tariffsRes, installmentsRes] = await Promise.all([
       supabase
         .from('electricity_readings')
         .select('*')
@@ -22,28 +25,23 @@ export function useElectricity() {
       supabase
         .from('electricity_tariffs')
         .select('*')
-        .order('valid_from', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+        .order('valid_from', { ascending: false }),
+      supabase
+        .from('tariff_installments')
+        .select('*')
+        .order('valid_from', { ascending: true }),
     ]);
 
-    if (readingsRes.error) { setError(readingsRes.error.message); setLoading(false); return; }
-    if (tariffRes.error)   { setError(tariffRes.error.message);   setLoading(false); return; }
+    if (readingsRes.error)     { setError(readingsRes.error.message);     setLoading(false); return; }
+    if (tariffsRes.error)      { setError(tariffsRes.error.message);      setLoading(false); return; }
+    if (installmentsRes.error) { setError(installmentsRes.error.message); setLoading(false); return; }
 
     setReadings(readingsRes.data ?? []);
 
-    // Variable Abschläge nur laden, wenn ein Tarif existiert.
-    let tariffData = tariffRes.data ?? null;
-    if (tariffData?.id) {
-      const insRes = await supabase
-        .from('tariff_installments')
-        .select('*')
-        .eq('tariff_id', tariffData.id)
-        .order('valid_from', { ascending: true });
-      if (insRes.error) { setError(insRes.error.message); setLoading(false); return; }
-      tariffData = { ...tariffData, installments: insRes.data ?? [] };
-    }
-    setTariff(tariffData);
+    // Abschläge pro Tarif gruppieren und an den Tarif hängen.
+    const insByTariff = {};
+    (installmentsRes.data ?? []).forEach((i) => { (insByTariff[i.tariff_id] ??= []).push(i); });
+    setTariffs((tariffsRes.data ?? []).map((t) => ({ ...t, installments: insByTariff[t.id] ?? [] })));
     setLoading(false);
   }, []);
 
@@ -292,13 +290,27 @@ export function useElectricity() {
     }
 
     const enriched = { ...data, installments: savedInstallments };
-    setTariff(enriched);
+    setTariffs((prev) => [enriched, ...prev.filter((t) => t.id !== enriched.id)]
+      .sort((a, b) => String(b.valid_from).localeCompare(String(a.valid_from))));
     return enriched;
   }, []);
 
+  // ── Delete tariff (z. B. versehentlich angelegter Folgetarif) ─────────────
+  const deleteTariff = useCallback(async (id) => {
+    const del = await supabase.from('tariff_installments').delete().eq('tariff_id', id);
+    if (del.error) throw new Error('Abschläge löschen fehlgeschlagen: ' + del.error.message);
+    const { error: sbError } = await supabase.from('electricity_tariffs').delete().eq('id', id);
+    if (sbError) throw new Error(sbError.message);
+    setTariffs((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const today          = new Date().toISOString().split('T')[0];
+  const tariff         = useMemo(() => currentTariff(tariffs, today), [tariffs, today]);
+  const upcomingTariff = useMemo(() => nextTariff(tariffs, today), [tariffs, today]);
+
   return {
-    readings, tariff, loading, error,
-    addReading, updateReading, deleteReading, saveTariff,
+    readings, tariff, upcomingTariff, tariffs, loading, error,
+    addReading, updateReading, deleteReading, saveTariff, deleteTariff,
     getImageUrl,
     refetch: fetchAll,
   };

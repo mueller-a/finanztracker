@@ -75,6 +75,8 @@ export function useContractOptimizer() {
         .order('year', { ascending: false }),
       supabase.from('electricity_tariffs')
         .select('*')
+        // Nur der heute gültige Tarif; ein Folgetarif zählt noch nicht.
+        .lte('valid_from', new Date().toISOString().split('T')[0])
         .order('valid_from', { ascending: false })
         .limit(1),
     ]);

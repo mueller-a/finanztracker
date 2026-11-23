@@ -31,7 +31,7 @@ import {
   readingsForYear, buildForecast, buildCostForecast, buildMonthlyChart,
   weightedAvgPrice, effectiveArbeitspreis, derivePeriodRange,
   splitTotalCost, hasSplitConsumption, totalSplitConsumption, totalExtraCosts, totalCredits,
-  monthlyInstallmentBreakdown,
+  monthlyInstallmentBreakdown, buildYearClosingDraft,
 } from '../utils/electricityCalc';
 import { PageHeader, SectionCard, CurrencyField, DateField } from '../components/mui';
 
@@ -721,9 +721,14 @@ function ReadingForm({ onSave, onError }) {
 }
 
 // ─── Tariff Form ──────────────────────────────────────────────────────────────
-function TariffForm({ tariff, onSave }) {
-  const [open, setOpen]                 = useState(false);
-  const [validFrom, setValidFrom]       = useState(TODAY);
+// Wird für den aktuellen Tarif und für einen Folgetarif (Anbieterwechsel)
+// verwendet. `minValidFrom`: Folgetarif muss nach dem aktuellen Tarif beginnen.
+function TariffForm({
+  tariff, onSave, title = 'Aktueller Tarif', defaultValidFrom = TODAY,
+  initialOpen = false, onCancel, onDelete, minValidFrom, extraAction, hint,
+}) {
+  const [open, setOpen]                 = useState(initialOpen);
+  const [validFrom, setValidFrom]       = useState(defaultValidFrom);
   const [basePrice, setBasePrice]       = useState('');
   const [unitPrice, setUnitPrice]       = useState('');
   const [provider, setProvider]         = useState('');
@@ -735,7 +740,7 @@ function TariffForm({ tariff, onSave }) {
   const [cancelDate, setCancelDate]     = useState('');
 
   // Variable monatliche Abschläge — dynamische Liste
-  const [installments, setInstallments] = useState([{ amount: '', valid_from: TODAY }]);
+  const [installments, setInstallments] = useState([{ amount: '', valid_from: defaultValidFrom }]);
 
   useEffect(() => {
     if (!tariff) return;
@@ -781,6 +786,10 @@ function TariffForm({ tariff, onSave }) {
   }
 
   function validate() {
+    if (!validFrom) return '"Gültig ab" fehlt.';
+    if (minValidFrom && validFrom <= minValidFrom) {
+      return `"Gültig ab" muss nach dem Beginn des aktuellen Tarifs (${fmtDate(minValidFrom)}) liegen.`;
+    }
     if (!installments || installments.length === 0) return 'Mindestens ein Abschlag erforderlich.';
     const sorted = [...installments].sort((a, b) => new Date(a.valid_from) - new Date(b.valid_from));
     for (let i = 0; i < sorted.length; i++) {
@@ -817,6 +826,7 @@ function TariffForm({ tariff, onSave }) {
         cancellation_date: isCancelled ? (cancelDate || null) : null,
       }, tariff?.id);
       setOpen(false);
+      onCancel?.();
     } catch (ex) {
       setErr(ex.message);
     } finally {
@@ -842,15 +852,23 @@ function TariffForm({ tariff, onSave }) {
     <SectionCard
       title={
         <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 700 }}>
-          Aktueller Tarif
+          {title}
         </Typography>
       }
       action={
-        <Button size="small" onClick={() => setOpen((v) => !v)}>
-          {open ? 'Schließen' : tariff ? 'Ändern' : 'Hinterlegen'}
-        </Button>
+        <Stack direction="row" spacing={1}>
+          {!open && extraAction}
+          <Button size="small" onClick={() => { if (open) onCancel?.(); setOpen((v) => !v); }}>
+            {open ? 'Schließen' : tariff ? 'Ändern' : 'Hinterlegen'}
+          </Button>
+        </Stack>
       }
     >
+      {hint && (
+        <Typography variant="caption" component="p" color="text.secondary" sx={{ mb: 1 }}>
+          {hint}
+        </Typography>
+      )}
       {!open && tariff && (
         <Box>
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
@@ -983,9 +1001,24 @@ function TariffForm({ tariff, onSave }) {
             )}
 
             {err && <Alert severity="error">{err}</Alert>}
-            <Button type="submit" variant="contained" disabled={saving} sx={{ alignSelf: 'flex-end' }}>
-              {saving ? 'Speichern…' : 'Tarif speichern'}
-            </Button>
+            <Stack direction="row" spacing={1} justifyContent="flex-end">
+              {onDelete && tariff && (
+                <Button
+                  color="error" disabled={saving}
+                  startIcon={<DeleteOutlineIcon />}
+                  onClick={async () => {
+                    if (!window.confirm('Diesen Tarif wirklich löschen?')) return;
+                    setSaving(true);
+                    try { await onDelete(tariff.id); } catch (ex) { setErr(ex.message); } finally { setSaving(false); }
+                  }}
+                >
+                  Tarif löschen
+                </Button>
+              )}
+              <Button type="submit" variant="contained" disabled={saving}>
+                {saving ? 'Speichern…' : 'Tarif speichern'}
+              </Button>
+            </Stack>
           </Stack>
         </Box>
       )}
@@ -1289,7 +1322,7 @@ function periodToForm(period) {
   };
 }
 
-function PeriodForm({ initial, onSave, onCancel, onOpenBill, onRemoveExistingBill }) {
+function PeriodForm({ initial, isDraft = false, onSave, onCancel, onOpenBill, onRemoveExistingBill }) {
   const [form, setForm] = useState(() => periodToForm(initial));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -1554,12 +1587,19 @@ function PeriodForm({ initial, onSave, onCancel, onOpenBill, onRemoveExistingBil
     <SectionCard
       title={
         <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 700 }}>
-          {initial ? 'Abrechnungsperiode bearbeiten' : 'Neue Abrechnungsperiode'}
+          {isDraft ? `Jahr ${initial.period} abschließen` : initial ? 'Abrechnungsperiode bearbeiten' : 'Neue Abrechnungsperiode'}
         </Typography>
       }
     >
       <Box component="form" onSubmit={handleSubmit}>
         <Stack spacing={1.75}>
+          {isDraft && (
+            <Alert severity="info" variant="outlined">
+              Entwurf aus Zählerständen und Tarif von {initial.period}. Ersetze die Werte durch die
+              aus der Schlussrechnung und lade die Rechnung hoch. Erst mit dem Speichern wird das
+              Jahr in der Historie archiviert.
+            </Alert>
+          )}
           {/* Basisdaten */}
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' }, gap: 1.5 }}>
             <TextField label="Periode" size="small" fullWidth value={form.period}
@@ -2509,14 +2549,32 @@ function KostentrendChart({ periods }) {
 }
 
 // ─── Jahreshistorie tab ───────────────────────────────────────────────────────
-function JahreshistorieTab() {
+function JahreshistorieTab({ readings = [], tariffs = [] }) {
   const {
     periods, loading, error,
     addPeriod, updatePeriod, deletePeriod,
     getBillUrl,
   } = useElectricityPeriods();
   const [editRow, setEditRow]   = useState(null);
+  const [draft, setDraft]       = useState(null);
   const [showForm, setShowForm] = useState(false);
+
+  // Jahre, die abgeschlossen werden können: Vorjahr und laufendes Jahr, sofern
+  // es Zählerstände gibt und noch kein Eintrag mit dieser Jahreszahl existiert.
+  // Das Vorjahr bleibt so im Januar/Februar abschließbar, bis die
+  // Schlussrechnung da ist.
+  const closableYears = useMemo(() => {
+    const archived = new Set(periods.map((p) => String(p.period).trim()));
+    return [YEAR - 1, YEAR].filter((y) =>
+      !archived.has(String(y)) && readings.some((r) => new Date(r.date).getFullYear() === y));
+  }, [periods, readings]);
+
+  function startClosing(year) {
+    setEditRow(null);
+    setDraft(buildYearClosingDraft(year, readings, tariffs));
+    setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
   const [openErr, setOpenErr]   = useState('');
 
   async function handleSave(form) {
@@ -2527,6 +2585,7 @@ function JahreshistorieTab() {
     } else {
       await addPeriod(form);
       setShowForm(false);
+      setDraft(null);
     }
   }
 
@@ -2565,17 +2624,24 @@ function JahreshistorieTab() {
     <Stack spacing={2.5}>
       {showForm ? (
         <PeriodForm
-          initial={editRow}
+          key={editRow?.id ?? draft?.period ?? 'new'}
+          initial={editRow ?? draft}
+          isDraft={!editRow && !!draft}
           onSave={handleSave}
-          onCancel={() => { setShowForm(false); setEditRow(null); }}
+          onCancel={() => { setShowForm(false); setEditRow(null); setDraft(null); }}
           onOpenBill={handleOpenBill}
         />
       ) : (
-        <Stack direction="row" justifyContent="flex-end">
+        <Stack direction="row" justifyContent="flex-end" spacing={1} flexWrap="wrap" useFlexGap>
+          {closableYears.map((y) => (
+            <Button key={y} variant="outlined" onClick={() => startClosing(y)}>
+              Jahr {y} abschließen
+            </Button>
+          ))}
           <Button
             variant="contained"
             startIcon={<AddIcon />}
-            onClick={() => { setEditRow(null); setShowForm(true); }}
+            onClick={() => { setEditRow(null); setDraft(null); setShowForm(true); }}
           >
             Neue Periode
           </Button>
@@ -2614,10 +2680,11 @@ function JahreshistorieTab() {
 // ─── StromPage ────────────────────────────────────────────────────────────────
 export default function StromPage() {
   const {
-    readings, tariff, loading, error,
-    addReading, updateReading, deleteReading, saveTariff, getImageUrl,
+    readings, tariff, upcomingTariff, tariffs, loading, error,
+    addReading, updateReading, deleteReading, saveTariff, deleteTariff, getImageUrl,
   } = useElectricity();
   const [activeTab, setActiveTab] = useState('aktuell');
+  const [creatingTariff, setCreatingTariff] = useState(false);
 
   // Editing state — Reading das gerade im Edit-Dialog bearbeitet wird
   const [editingReading, setEditingReading] = useState(null);
@@ -2689,7 +2756,41 @@ export default function StromPage() {
             </Alert>
           )}
 
-          <TariffForm tariff={tariff} onSave={saveTariff} />
+          <TariffForm
+            tariff={tariff}
+            onSave={saveTariff}
+            extraAction={tariff && !upcomingTariff && !creatingTariff && (
+              <Button size="small" startIcon={<AddIcon />} onClick={() => setCreatingTariff(true)}>
+                Neuer Tarif ab …
+              </Button>
+            )}
+          />
+
+          {/* Folgetarif (z. B. Anbieterwechsel zum 01.01.): eigener Eintrag mit
+              "gültig ab". Wird am Stichtag automatisch zum aktuellen Tarif. */}
+          {upcomingTariff && (
+            <TariffForm
+              key={upcomingTariff.id}
+              tariff={upcomingTariff}
+              title={`Folgetarif ab ${fmtDate(upcomingTariff.valid_from)}`}
+              hint={`${upcomingTariff.provider || 'Unbekannter Anbieter'} · ${fmt(upcomingTariff.unit_price, 4)} €/kWh. Gilt ab ${fmtDate(upcomingTariff.valid_from)} automatisch als aktueller Tarif; bis dahin rechnet die Prognose mit dem aktuellen Tarif.`}
+              onSave={saveTariff}
+              onDelete={deleteTariff}
+              minValidFrom={tariff?.valid_from}
+            />
+          )}
+          {!upcomingTariff && creatingTariff && (
+            <TariffForm
+              tariff={null}
+              title="Neuer Tarif"
+              hint="Für einen Anbieterwechsel oder neue Konditionen. Der aktuelle Tarif bleibt bis zum Stichtag unverändert."
+              defaultValidFrom={`${YEAR + 1}-01-01`}
+              initialOpen
+              onSave={saveTariff}
+              onCancel={() => setCreatingTariff(false)}
+              minValidFrom={tariff?.valid_from}
+            />
+          )}
 
           <Box sx={{
             display: 'grid',
@@ -2727,7 +2828,7 @@ export default function StromPage() {
       )}
 
       {/* Tab: Jahreshistorie */}
-      {activeTab === 'jahreshistorie' && <JahreshistorieTab />}
+      {activeTab === 'jahreshistorie' && <JahreshistorieTab readings={readings} tariffs={tariffs} />}
 
       {/* Edit-Dialog — shares ReadingUploadDialog im Edit-Modus */}
       <ReadingUploadDialog

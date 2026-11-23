@@ -23,6 +23,21 @@ Der monatliche Abschlag kann unterjährig variieren (Erhöhung durch Versorger).
 - Jede Zeile: `[Gültig ab Monat/Jahr] | [Betrag €] | [Löschen-Icon]`.
 - Button "Weiteren Abschlag hinzufügen".
 
+## Tarifwechsel & Jahresabschluss
+
+### Tarif-Historie statt Überschreiben
+- `electricity_tariffs` enthält mehrere Tarife mit `valid_from`. Ein Anbieterwechsel wird als **neuer Tarif** angelegt („Neuer Tarif ab …“), nie durch Überschreiben des laufenden.
+- **Aktueller Tarif** = jüngster mit `valid_from ≤ heute` (`currentTariff`), **Folgetarif** = nächster mit `valid_from > heute` (`nextTariff`). Am Stichtag wird der Folgetarif automatisch aktuell.
+- Alle Leser (Dashboard, Budget, Vertragsoptimierer, Vertragsalarme) filtern mit `.lte('valid_from', Stichtag)`. Budget nutzt den Monatsersten des Budgetmonats.
+
+### Aktuelles Jahr
+- Der Tab „Aktuelles Jahr“ folgt dem Kalender (`YEAR`). Es gibt kein manuelles „Jahr anlegen“.
+
+### Jahr abschließen
+- Button „Jahr X abschließen“ in der Jahreshistorie für Vorjahr und laufendes Jahr, sofern Zählerstände existieren und noch keine Periode mit dieser Jahreszahl archiviert ist.
+- `buildYearClosingDraft` füllt den Perioden-Dialog vor: Start = letzte Ablesung vor dem 01.01., Ende = letzte Ablesung bis einschließlich 01.01. des Folgejahres, Tarifwerte und Ø-Abschlag des im Jahr gültigen Tarifs.
+- **Kein automatischer Abschluss:** Die verbindlichen Werte kommen aus der Schlussrechnung; der Entwurf wird erst durch Speichern archiviert.
+
 ## Zählerstände & Verbrauchshistorie
 
 ### Datenmodell

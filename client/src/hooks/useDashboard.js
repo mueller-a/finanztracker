@@ -46,7 +46,7 @@ export function useDashboard() {
     ] = await Promise.all([
       supabase.from('insurance_entries').select('*'),
       supabase.from('electricity_readings').select('*').order('date', { ascending: true }),
-      supabase.from('electricity_tariffs').select('*').order('valid_from', { ascending: false }).limit(1).maybeSingle(),
+      supabase.from('electricity_tariffs').select('*').lte('valid_from', new Date().toISOString().split('T')[0]).order('valid_from', { ascending: false }).limit(1).maybeSingle(),
       supabase.from('savings_goals').select('*').order('sort_order'),
       supabase.from('savings_entries').select('*'),
       supabase.from('debts').select('*').order('start_date'),

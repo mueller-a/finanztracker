@@ -19,6 +19,8 @@ export function ContractAlertProvider({ children }) {
         .select('contract_end_date, notice_period_months, is_cancelled'),
       supabase.from('electricity_tariffs')
         .select('contract_end_date, notice_period_months, is_cancelled')
+        // Nur der heute gültige Tarif; ein Folgetarif zählt noch nicht.
+        .lte('valid_from', new Date().toISOString().split('T')[0])
         .order('valid_from', { ascending: false })
         .limit(1),
     ]);
