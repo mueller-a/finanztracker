@@ -9,7 +9,7 @@
 
 const HEADER = [
   'Monat', 'Typ', 'Kategorie', 'Bezeichnung', 'Quelle',
-  'Betrag (€)', 'Anteil (%)', 'Effektiver Betrag (€)', 'Bezahlt am', 'Notiz',
+  'Betrag (€)', 'Anteil (%)', 'Effektiver Betrag (€)', 'Status', 'Bezahlt am', 'Notiz',
 ];
 
 function num(v) {
@@ -76,6 +76,8 @@ export function buildBudgetCsv(items, { month, year, categories, sourceLabels = 
       num(item.amount),
       pct(item.share_percent),
       num(eff),
+      // Abhak-Status wie in der Oberfläche: nur Ausgaben haben einen Haken.
+      isIncome ? '' : (item.paid_at ? 'Bezahlt' : 'Offen'),
       isIncome ? '' : isoDate(item.paid_at),
       text(item.note),
     ].join(';');
