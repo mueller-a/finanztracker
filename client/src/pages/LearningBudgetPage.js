@@ -19,6 +19,9 @@ import {
   effectiveLimitForYear, hasExplicitLimit,
 } from '../hooks/useLearningBudget';
 
+// Frühestes auswählbares Jahr — ältere Jahre sind nicht relevant.
+const MIN_YEAR = 2021;
+
 // ── Kategorien ──────────────────────────────────────────────────
 const CATEGORIES = [
   { key: 'fachbuch',  label: 'Fachbuch',   icon: MenuBookOutlinedIcon },
@@ -78,7 +81,12 @@ export default function LearningBudgetPage() {
       <Stack spacing={2}>
         {/* Jahres-Navigator */}
         <Stack direction="row" spacing={1} alignItems="center" justifyContent="center">
-          <IconButton size="small" onClick={() => setYear((y) => y - 1)} aria-label="Vorheriges Jahr">
+          <IconButton
+            size="small"
+            onClick={() => setYear((y) => y - 1)}
+            disabled={year <= MIN_YEAR}
+            aria-label="Vorheriges Jahr"
+          >
             <ChevronLeftIcon />
           </IconButton>
           <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 56, textAlign: 'center' }}>
@@ -277,6 +285,7 @@ function EntryDialog({ open, initial, onClose, onSave }) {
   async function handleSave() {
     const n = Number(amount);
     if (!n || n <= 0) { setError('Betrag fehlt'); return; }
+    if (!occurredAt || Number(occurredAt.slice(0, 4)) < MIN_YEAR) { setError(`Datum muss ab ${MIN_YEAR} liegen`); return; }
     setSaving(true); setError(null);
     try {
       await onSave({ amount: n, category, description, occurred_at: occurredAt });
@@ -310,6 +319,7 @@ function EntryDialog({ open, initial, onClose, onSave }) {
             fullWidth label="Datum" type="date" value={occurredAt}
             onChange={(e) => setOccurredAt(e.target.value)} size="small"
             InputLabelProps={{ shrink: true }}
+            inputProps={{ min: `${MIN_YEAR}-01-01` }}
           />
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>

@@ -51,7 +51,7 @@ percentAvailable = available / annualLimit × 100
 ## Existierende Utilities
 
 - [client/src/hooks/useLearningBudget.js](../../../client/src/hooks/useLearningBudget.js) — `useLearningBudgetItems` (CRUD) + `useLearningBudgetStats` (Jahres-Berechnung inkl. Ampel-Severity und Kategorie-Aufschlüsselung).
-- [client/src/pages/LearningBudgetPage.js](../../../client/src/pages/LearningBudgetPage.js) — Master-UI (Jahres-Navigator, KPI-Grid, Ampel-Progress, Eintrags-Liste, Jahreslimit-Editor).
+- [client/src/pages/LearningBudgetPage.js](../../../client/src/pages/LearningBudgetPage.js) — Master-UI (Jahres-Navigator, KPI-Grid, Ampel-Progress, Eintrags-Liste, Jahreslimit-Editor). Jahres-Navigator und Datumsfeld sind auf `MIN_YEAR = 2021` bis zum laufenden Jahr begrenzt.
 
 ## Cross-Referenzen
 
