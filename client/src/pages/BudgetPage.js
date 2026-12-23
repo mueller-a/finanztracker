@@ -4,7 +4,7 @@ import {
   Dialog, DialogTitle, DialogContent, DialogActions, Checkbox,
   CircularProgress, Alert, Chip, LinearProgress, Paper,
   Collapse, InputAdornment, useMediaQuery, Divider,
-  Table, TableHead, TableBody, Tooltip as MuiTooltip,
+  Table, TableHead, TableBody, Tooltip as MuiTooltip, Tabs, Tab,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
@@ -21,6 +21,9 @@ import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useBudget } from '../hooks/useBudget';
 import { buildBudgetCsv, downloadCsv } from '../utils/budgetCsv';
+import { useContracts } from '../hooks/useContracts';
+import ContractsTab from '../components/budget/ContractsTab';
+import ForecastTab from '../components/budget/ForecastTab';
 import { PageHeader, ConfirmDialog } from '../components/mui';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -53,6 +56,7 @@ const SOURCE_META = {
   kredit:    { color: '#ef4444', label: 'Kredit' },
   sparziel:  { color: '#0ea5e9', label: 'Sparziel' },
   salary:    { color: '#10b981', label: 'Gehalt' },
+  contract:  { color: '#6366f1', label: 'Vertrag' },
   custom:    { color: '#9090b0', label: 'Manuell' },
 };
 
@@ -412,6 +416,18 @@ function DragHandle() {
 }
 
 // ─── Budget Row ───────────────────────────────────────────────────────────────
+// Markierung für Posten aus dem Vertragsregister ("aus Vertrag").
+function ContractBadge({ item, sx }) {
+  if (item.source !== 'contract') return null;
+  const due = item.due_date ? new Date(`${String(item.due_date).slice(0, 10)}T00:00:00`).toLocaleDateString('de-DE') : null;
+  return (
+    <MuiTooltip title={due ? `Aus dem Vertragsregister · fällig am ${due}` : 'Aus dem Vertragsregister'} arrow>
+      <Chip size="small" variant="outlined" color="primary" label="aus Vertrag"
+        sx={{ borderRadius: 99, height: 18, fontSize: '0.65rem', flexShrink: 0, ...sx }} />
+    </MuiTooltip>
+  );
+}
+
 function BudgetRow({ item, onCommit, onDelete, onTogglePaid, dragHandlers, isDragging, isOver, isIncome }) {
   const theme = useTheme();
 
@@ -477,7 +493,12 @@ function BudgetRow({ item, onCommit, onDelete, onTogglePaid, dragHandlers, isDra
         )}
       </td>
       <td style={{ padding: '4px 6px', minWidth: 220, ...strike }}>
-        <EditCell value={item.label} field="label" itemId={item.id} onCommit={onCommit} />
+        <Stack direction="row" alignItems="center" spacing={0.75}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <EditCell value={item.label} field="label" itemId={item.id} onCommit={onCommit} />
+          </Box>
+          <ContractBadge item={item} />
+        </Stack>
       </td>
       <td style={{ padding: '4px 6px', width: 130 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, ...strike }}>
@@ -893,6 +914,7 @@ function MobileItemLine({ item, isIncome, onClick, onTogglePaid }) {
           ...strike,
         }}>
           {item.label || <em style={{ color: '#999' }}>(ohne Bezeichnung)</em>}
+          <ContractBadge item={item} sx={{ ml: 0.75, verticalAlign: 'middle' }} />
         </Typography>
         <Typography variant="caption" color="text.secondary">
           {!isNaN(amt) ? `${fmt2(amt)} €` : '—'}
@@ -1560,8 +1582,11 @@ export default function BudgetPage() {
     items, loading, error, importing, isEmpty,
     addItem, updateItem, deleteItem, reorderItems, resetMonth,
     autoImport, copyFromPrevMonth,
+    missingContracts, insertMissingContracts,
     fetchImportCandidates, importSelected,
   } = useBudget(month, year);
+  const contractsApi = useContracts();
+  const [tab, setTab] = useState('monat');
 
   const [copyErr, setCopyErr] = useState('');
   const [resetOpen, setResetOpen] = useState(false);
@@ -1639,7 +1664,7 @@ export default function BudgetPage() {
       <PageHeader
         title="Budget" icon="account_balance_wallet"
         subtitle="Einnahmen & Ausgaben im Monatsüberblick — gegliedert nach Kategorien."
-        actions={!isEmpty ? (
+        actions={tab === 'monat' && !isEmpty ? (
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
             <Button size="small" onClick={handleExportCsv} startIcon={<FileDownloadOutlinedIcon />}>
               CSV-Export
@@ -1672,6 +1697,17 @@ export default function BudgetPage() {
         ) : null}
       />
 
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2.5 }}>
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile aria-label="Budget-Bereiche">
+          <Tab value="monat" label="Monat" />
+          <Tab value="vertraege" label="Verträge & Mitgliedschaften" />
+          <Tab value="prognose" label="Prognose" />
+        </Tabs>
+      </Box>
+
+      {tab === 'vertraege' && <ContractsTab contractsApi={contractsApi} categories={CATEGORIES} />}
+      {tab === 'prognose' && <ForecastTab contractsApi={contractsApi} />}
+
       <ConfirmDialog
         open={resetOpen}
         title={`Monat ${month}/${year} zurücksetzen?`}
@@ -1682,8 +1718,26 @@ export default function BudgetPage() {
         onConfirm={handleReset}
       />
 
+      {tab === 'monat' && (
       <Stack spacing={2.5}>
         {copyErr && <Alert severity="error" onClose={() => setCopyErr('')}>{copyErr}</Alert>}
+
+        {/* Angelegter Monat, in dem Fälligkeiten aus dem Register fehlen.
+            Nie automatisch einfügen: angelegte Monate bleiben, wie sie sind. */}
+        {!loading && !isEmpty && missingContracts.length > 0 && (
+          <Alert
+            severity="info"
+            action={
+              <Button size="small" onClick={() => insertMissingContracts().catch((e) => setCopyErr(e.message))} disabled={importing}>
+                Einfügen
+              </Button>
+            }
+          >
+            {missingContracts.length === 1 ? 'Eine Fälligkeit' : `${missingContracts.length} Fälligkeiten`} aus dem Vertragsregister
+            {' '}fehlen in diesem Budgetmonat:{' '}
+            {missingContracts.map((c) => `${c.label} (${fmt2(c.amount)} €)`).join(', ')}.
+          </Alert>
+        )}
 
         {/* Month nav + category legend */}
         <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" useFlexGap spacing={2}>
@@ -1747,6 +1801,7 @@ export default function BudgetPage() {
           </>
         )}
       </Stack>
+      )}
 
       {/* Selective Import Modal */}
       {importModalOpen && (

@@ -59,7 +59,13 @@ export function ModuleProvider({ children }) {
         .maybeSingle();
 
       if (!error && data) {
-        const { user_id, updated_at, dark_mode, role, birthday: bd, is_pkv, steuer_satz_alter, ...flags } = data;
+        // Budget-Einstellungen gehören dem Budget-Modul (useContracts) und dürfen
+        // beim Speichern der Modul-Schalter nicht mit altem Stand überschrieben werden.
+        const {
+          user_id, updated_at, dark_mode, role, birthday: bd, is_pkv, steuer_satz_alter,
+          budget_payday: _bp, budget_buffer: _bb, budget_savings_label: _bs,
+          ...flags
+        } = data;
         setModules({ ...DEFAULTS, ...flags });
         if (dark_mode != null) setDarkModeState(dark_mode);
         if (bd) setBirthdayState(bd);

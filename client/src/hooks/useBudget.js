@@ -3,6 +3,10 @@ import { supabase } from '../lib/supabaseClient';
 import { buildRevolvingSchedule } from '../utils/debtCalc';
 import { installmentForMonth } from '../utils/electricityCalc';
 import { readSalaryNetto } from './useSalarySettings';
+import { fetchContractContext } from './useContracts';
+import {
+  contractItemsForBudgetMonth, missingContractItems, copyableItems, replacedLabels,
+} from '../utils/budgetPeriods';
 
 // Insurance interval → annual occurrences (German labels)
 const INT_MULT = { monatlich: 12, vierteljährlich: 4, halbjährlich: 2, jährlich: 1 };
@@ -91,6 +95,8 @@ export function useBudget(month, year) {
   const [loading,   setLoading]   = useState(true);
   const [error,     setError]     = useState(null);
   const [importing, setImporting] = useState(false);
+  // Fälligkeiten aus dem Vertragsregister, die in diesem Budgetmonat noch fehlen.
+  const [missingContracts, setMissingContracts] = useState([]);
 
   // ── Fetch items for this month/year ──────────────────────────────────────
   const fetchItems = useCallback(async () => {
@@ -107,7 +113,58 @@ export function useBudget(month, year) {
     if (sbError) { setError(sbError.message); setLoading(false); return; }
     setItems(data ?? []);
     setLoading(false);
+
+    // Register-Abgleich ist optional: Fehler hier blockieren das Budget nicht.
+    try {
+      const ctx = await fetchContractContext();
+      const due = contractItemsForBudgetMonth(ctx.contracts, year, month, ctx.settings.budget_payday);
+      setMissingContracts(missingContractItems(data ?? [], due));
+    } catch {
+      setMissingContracts([]);
+    }
   }, [month, year]);
+
+  // ── Vertragsposten einfügen ──────────────────────────────────────────────
+  // Fügt alle Fälligkeiten des Budgetmonats ein, die noch fehlen. Abgleich über
+  // Vertrag + Fälligkeitsdatum; der eindeutige Index in der DB verhindert
+  // Dubletten zusätzlich.
+  const insertContractItems = useCallback(async (existingItems, ctx) => {
+    const context = ctx ?? await fetchContractContext();
+    const due = contractItemsForBudgetMonth(context.contracts, year, month, context.settings.budget_payday);
+    const missing = missingContractItems(existingItems, due);
+    if (missing.length === 0) return [];
+    const maxOrder = existingItems.reduce((m, i) => Math.max(m, i.sort_order ?? 0), 0);
+    const rows = missing.map((c, idx) => ({
+      month, year,
+      label:         c.label,
+      amount:        c.amount,
+      share_percent: c.share_percent,
+      type:          'expense',
+      source:        'contract',
+      source_id:     c.source_id,
+      due_date:      c.due_date,
+      note:          c.note,
+      category:      c.category,
+      sort_order:    maxOrder + 1 + idx,
+    }));
+    const { data, error: sbError } = await supabase.from('custom_budget_items').insert(rows).select();
+    if (sbError) {
+      // 23505 = schon vorhanden (z. B. parallel eingefügt) → kein Fehler
+      if (sbError.code === '23505') return [];
+      throw new Error(sbError.message);
+    }
+    return data ?? [];
+  }, [month, year]);
+
+  const insertMissingContracts = useCallback(async () => {
+    setImporting(true);
+    try {
+      await insertContractItems(items);
+      await fetchItems();
+    } finally {
+      setImporting(false);
+    }
+  }, [insertContractItems, items, fetchItems]);
 
   useEffect(() => { fetchItems(); }, [fetchItems]);
 
@@ -366,19 +423,23 @@ export function useBudget(month, year) {
   const autoImport = useCallback(async () => {
     setImporting(true);
     try {
-      const candidates = await fetchImportCandidates();
+      const [candidates, ctx] = await Promise.all([fetchImportCandidates(), fetchContractContext()]);
+      // Versicherungen, die ein Vertrag aus dem Register ersetzt, nicht doppelt importieren.
+      const replaced = replacedLabels(ctx.contracts);
       const all = [
-        ...candidates.insurance,
+        ...candidates.insurance.filter((c) => !replaced.has((c.label || '').trim().toLowerCase())),
         ...candidates.strom,
         ...candidates.kredit,
         ...candidates.sparziel,
         ...candidates.salary,
       ];
       await importSelected(all);
+      await insertContractItems(items, ctx);
+      await fetchItems();
     } finally {
       setImporting(false);
     }
-  }, [fetchImportCandidates, importSelected]);
+  }, [fetchImportCandidates, importSelected, insertContractItems, items, fetchItems]);
 
   // ── Copy previous month (preserves source/source_id for dedup) ───────────
   const copyFromPrevMonth = useCallback(async () => {
@@ -395,11 +456,16 @@ export function useBudget(month, year) {
     if (sbError) throw new Error(sbError.message);
     if (!prev || prev.length === 0) throw new Error('Vormonat enthält keine Einträge.');
 
+    // Vertragsposten und Posten, die ein Vertrag ersetzt, kommen nur aus dem
+    // Register (mit der Fälligkeit dieses Monats), nicht aus dem Vormonat.
+    const ctx = await fetchContractContext();
+    const copyable = copyableItems(prev, ctx.contracts);
+
     // Deduplicate: skip items whose source_id already exists in the current month.
     // paid_at wird beim Kopieren verworfen — der neue Monat startet mit allen
     // Zahlungen als "offen", unabhängig davon ob sie im Vormonat schon bezahlt waren.
     const existing = items;
-    const toInsert = prev
+    const toInsert = copyable
       .filter(({ id: _id, created_at: _c, paid_at: _p, ...rest }) => {
         if (!rest.source_id) return true; // custom items always copy
         return !existing.some(
@@ -412,16 +478,22 @@ export function useBudget(month, year) {
         year,
       }));
 
-    if (toInsert.length === 0) throw new Error('Alle Einträge des Vormonats sind bereits vorhanden.');
+    let inserted = [];
+    if (toInsert.length > 0) {
+      const { data, error: sbError2 } = await supabase
+        .from('custom_budget_items')
+        .insert(toInsert)
+        .select();
+      if (sbError2) throw new Error(sbError2.message);
+      inserted = data ?? [];
+    }
 
-    const { data: inserted, error: sbError2 } = await supabase
-      .from('custom_budget_items')
-      .insert(toInsert)
-      .select();
-
-    if (sbError2) throw new Error(sbError2.message);
-    setItems((prev) => [...prev, ...(inserted ?? [])]);
-  }, [month, year, items]);
+    const contractRows = await insertContractItems([...existing, ...inserted], ctx);
+    if (inserted.length === 0 && contractRows.length === 0) {
+      throw new Error('Alle Einträge des Vormonats sind bereits vorhanden.');
+    }
+    await fetchItems();
+  }, [month, year, items, insertContractItems, fetchItems]);
 
   const isEmpty = !loading && items.length === 0;
 
@@ -429,6 +501,7 @@ export function useBudget(month, year) {
     items, loading, error, importing, isEmpty,
     addItem, updateItem, deleteItem, reorderItems, resetMonth,
     autoImport, copyFromPrevMonth,
+    missingContracts, insertMissingContracts,
     fetchImportCandidates, importSelected,
     refetch: fetchItems,
   };
