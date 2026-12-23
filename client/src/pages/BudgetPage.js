@@ -17,8 +17,10 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import BoltIcon from '@mui/icons-material/Bolt';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
+import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useBudget } from '../hooks/useBudget';
+import { buildBudgetCsv, downloadCsv } from '../utils/budgetCsv';
 import { PageHeader, ConfirmDialog } from '../components/mui';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -1620,6 +1622,13 @@ export default function BudgetPage() {
   const expenseItems = useMemo(() => items.filter((i) => i.type === 'expense'), [items]);
   const totalIncome  = useMemo(() => incomeItems.reduce((s, i) => s + (effectiveAmount(i) ?? 0), 0), [incomeItems]);
 
+  // CSV-Export des angezeigten Monats (Einnahmen + Ausgaben).
+  function handleExportCsv() {
+    const sourceLabels = Object.fromEntries(Object.entries(SOURCE_META).map(([k, v]) => [k, v.label]));
+    const csv = buildBudgetCsv(items, { month, year, categories: CATEGORIES, sourceLabels });
+    downloadCsv(csv, `budget-${year}-${String(month).padStart(2, '0')}.csv`);
+  }
+
   async function handleCopyPrev() {
     setCopyErr('');
     try { await copyFromPrevMonth(); } catch (e) { setCopyErr(e.message); }
@@ -1632,6 +1641,9 @@ export default function BudgetPage() {
         subtitle="Einnahmen & Ausgaben im Monatsüberblick — gegliedert nach Kategorien."
         actions={!isEmpty ? (
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            <Button size="small" onClick={handleExportCsv} startIcon={<FileDownloadOutlinedIcon />}>
+              CSV-Export
+            </Button>
             <Button size="small" onClick={handleCopyPrev} startIcon={<ContentCopyIcon />}>
               Vormonat kopieren
             </Button>
